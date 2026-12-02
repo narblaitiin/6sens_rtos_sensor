@@ -27,8 +27,8 @@
 #define ADC_FULL_SCALE_MV           ((ADC_REF_INTERNAL_MV * ADC_GAIN))  // 3600 mV
 
 // voltage divider correction
-#define DIVIDER_RATIO_NUM           4600    // (R4 + R5)
-#define DIVIDER_RATIO_DEN           3600    // R5
+#define DIVIDER_RATIO_NUM           DT_PROP(DT_NODELABEL(vbatt), full_ohms)
+#define DIVIDER_RATIO_DEN           DT_PROP(DT_NODELABEL(vbatt), output_ohms)
 
 // duration between 2 samples
 #define SAMPLING_RATE_MS            10        // critical value for POC
@@ -43,8 +43,10 @@ extern struct k_sem data_ready_sem;
 extern int32_t ring_head;
 
 //  ========== prototypes ==================================================================
-int16_t app_adc_get_bat();
-int8_t app_adc_read_ch(size_t ch);
+int app_adc_init(void);
+/* Returns battery millivolts, or a negative errno on failure. */
+int16_t app_adc_get_bat(void);
+int app_adc_read_ch(size_t ch, int16_t *sample);
 
 void app_adc_thread(void *arg1, void *arg2, void *arg3);
 

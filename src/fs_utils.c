@@ -10,6 +10,8 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
+#include <zephyr/storage/flash_map.h>
+#include <errno.h>
 
 #include "config.h" // for log level
 #include <zephyr/logging/log.h>
@@ -21,9 +23,15 @@ K_THREAD_STACK_DEFINE(dump_stack, 2048);
 // declare thread data structure
 struct k_thread dump_tdata;
 
-#define TEST_PARTITION_OFFSET_DATA FIXED_PARTITION_OFFSET(data_storage)
-#define TEST_PARTITION_OFFSET_LOG FIXED_PARTITION_OFFSET(log_storage)
-
+/* Refuse layouts that could write a filesystem into the firmware. */
+BUILD_ASSERT(DT_SAME_NODE(DT_MTD_FROM_FIXED_PARTITION(DT_NODELABEL(data_storage)),
+                          DT_NODELABEL(mx25r64)), "Data must be on QSPI flash");
+BUILD_ASSERT(DT_SAME_NODE(DT_MTD_FROM_FIXED_PARTITION(DT_NODELABEL(log_storage)),
+                          DT_NODELABEL(mx25r64)), "Logs must be on QSPI flash");
+BUILD_ASSERT(FIXED_PARTITION_OFFSET(data_storage) + FIXED_PARTITION_SIZE(data_storage)
+             <= FIXED_PARTITION_OFFSET(log_storage), "Filesystem partitions overlap");
+BUILD_ASSERT(FIXED_PARTITION_OFFSET(log_storage) + FIXED_PARTITION_SIZE(log_storage)
+             <= DT_PROP(DT_NODELABEL(mx25r64), size) / 8, "Logs exceed QSPI capacity");
 
 FS_LITTLEFS_DECLARE_DEFAULT_CONFIG(storage2);
 FS_LITTLEFS_DECLARE_DEFAULT_CONFIG(storage);
@@ -58,7 +66,12 @@ static bool clear_called = false;
 K_EVENT_DEFINE(clr_dump_evt); // 1 for dump, 2 for clear
 
 //  ========== mount_lfs() ============================================================
-int mount_lfs() {
+int mount_lfs(void) {
+    if (!device_is_ready(FIXED_PARTITION_DEVICE(data_storage)) ||
+        !device_is_ready(FIXED_PARTITION_DEVICE(log_storage))) {
+        LOG_ERR("External QSPI flash is not ready; cannot mount /data and /log");
+        return -ENODEV;
+    }
     LOG_INF("Mounting data partition.");
     int err = fs_mount(&data_storage_mnt);
     if (err) {
@@ -70,6 +83,7 @@ int mount_lfs() {
     err = fs_mount(&log_storage_mnt);
     if (err) {
         LOG_ERR("Could not mount log partition. Error %d", err);
+        (void)fs_unmount(&data_storage_mnt);
         return err;
     }
 
@@ -77,19 +91,18 @@ int mount_lfs() {
 }
 
 //  ========== is_lfs_mounted() ============================================================
-bool is_lfs_mounted(char * mnt_name) {
+bool is_lfs_mounted(const char *mnt_name) {
+    if (mnt_name == NULL) {
+        return false;
+    }
     int mount_index = 0;
-    const char * p;
-    int rc = 0;
-    while (rc == 0)
-    {
-        rc = fs_readmount(&mount_index, &p);
-        if (strcmp(p, mnt_name) == 0)
-        {
+    const char *path;
+    while (fs_readmount(&mount_index, &path) == 0) {
+        if (strcmp(path, mnt_name) == 0) {
             return true;
         }
     }
-    return false; 
+    return false;
 }
 
 //  ========== dump_fs() ============================================================
@@ -271,12 +284,12 @@ int setup_button(const struct gpio_dt_spec btn) {
     return 0;
 }
 
-static void dump_button_called() {
+static void dump_button_called(const struct device *port, struct gpio_callback *cb, uint32_t pins) {
     k_event_set(&clr_dump_evt, 0b01);
 }
 
 
-static void clear_button_called() {
+static void clear_button_called(const struct device *port, struct gpio_callback *cb, uint32_t pins) {
    k_event_set(&clr_dump_evt, 0b10);
 }
 

@@ -14,7 +14,7 @@ endif()
 
 
 zephyr_compile_definitions(NODE_ID=${env_node_id})
-zephyr_compile_definitions("SASTRESS_LOG_LVL=LOG_LVL_DBG")
+zephyr_compile_definitions("SASTRESS_LOG_LVL=LOG_LEVEL_DBG")
 
 FILE(GLOB app_sources src/*.c)
 target_sources(app PRIVATE ${app_sources})

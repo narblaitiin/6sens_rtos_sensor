@@ -9,7 +9,7 @@ It features :
 - LoRa communication to send the anomaly detected, samples linked to anomalies, and sensor status (temperature, battery, humidity)
 - Zephyr filesystem support for storing acquired samples, and the sensor logs
 
-The version of Zephyr RTOS used is the version v4.0.0.
+The version of Zephyr RTOS used is the version v4.3.0.
 
 ## Board used
 Original MDBT50Q board, powered by battery/solar panel. (see 6sens_prj repository/hardware part, for more information.)
@@ -37,7 +37,9 @@ To build the application, first follow [Zephy Quickstart](https://docs.zephyrpro
 
 Then, clone this repository in the `applications` folder of `zephyrproject`. 
 
-TODO - Add the instructions to create the custom board and install the dts files. 
+The active board definition is in `zephyr/boards/raytac/mdbt50q_lora_dev_v3/`.
+The `.dts` and `-pinctrl.dtsi` copies in the application root are not loaded by Zephyr.
+The V3 application overlay is selected automatically from `boards/mdbt50q_lora_dev_v3.overlay`.
 
 Finally, run in the `zephyrproject` folder the following commands :
 
@@ -50,7 +52,7 @@ export NODE_ID=X
 west build -t pristine
 
 # Build the application
-west build -p always -b mdbt50q_lora_dev applications/6sens_rtos_sensor
+west build -p always -b mdbt50q_lora_dev_v3/nrf52840 applications/6sens_rtos_sensor
 
 # Flash it
 west flash --runner jlink
@@ -119,3 +121,59 @@ The script scans directories matching node* and groups anomalies across nodes if
 Run the script in the `experiment` folder :
 
 `python get_codetect.py`
+
+## V3 memory and battery update (2026-12-02)
+
+This application uses direct boot through SWD/J-Link, **without MCUboot**.
+The linker is bounded by the `application` partition with
+`CONFIG_USE_DT_CODE_PARTITION=y`. Do not enable MCUboot without providing
+an appropriate bootloader/image partition layout.
+
+| Memory | Partition | Offset | Size | Mount |
+| --- | --- | --- | --- | --- |
+| Internal nRF52840 | application | 0x000000 | 0x100000 (1 MiB) | firmware |
+| External MX25R6435F | data_storage | 0x000000 | 0x7C0000 (7.75 MiB) | /data |
+| External MX25R6435F | log_storage | 0x7C0000 | 0x040000 (256 KiB) | /log |
+
+Offsets are relative to their own flash device. Compile-time checks require
+both filesystems to use QSPI and prevent overlaps or overflow.
+Old files in **internal** flash are not migrated automatically. Export any
+needed records before flashing this version: the new firmware can occupy
+those old internal storage addresses. On the first boot, the existing
+LittleFS auto-format behavior initializes unformatted **external** partitions.
+No hardware has been flashed as part of this source update.
+
+The V3 board supplies ADC channel 0 (P0.02, geophone, 10 us) and channel 1
+(P0.03, battery, 40 us). The overlay no longer overrides those timings.
+`app_adc_get_bat()` enables EN_BAT/P0.31, waits 5 ms, discards the first reading,
+reads the battery, and disables the divider even on ADC errors. It uses the
+1 Mohm + 1 Mohm ratio from Devicetree (VBAT = 2 * ADC voltage) and returns
+negative errno on failure. ADC transactions use a mutex and caller-owned
+buffers so battery measurements cannot overwrite geophone samples.
+The generic voltage-divider sensor driver is disabled to keep a single
+owner for EN_BAT and the SAADC configuration.
+The delay and battery accuracy require verification against a meter on the
+prototype because the divider is high impedance.
+
+The sampling period (10 ms / nominal 100 samples/s), STA/LTA settings, radio
+policy and TTN credentials are unchanged. This update does not validate
+anti-aliasing or a 100 Hz signal bandwidth; that requires a separate sampling
+and filtering review. For consumption measurements, the default application
+still joins LoRaWAN and periodically transmits; it is not a radio-sleep test.
+
+Build from the Zephyr workspace, retaining your actual node ID:
+
+```sh
+export NODE_ID=<your-node-id>
+west build -p always -b mdbt50q_lora_dev_v3/nrf52840 applications/6sens_rtos_sensor
+```
+
+Hardware ADC tests now also check EN_BAT deassertion and concurrent
+battery/geophone reads. Compile them separately with:
+
+```sh
+west build -p always -b mdbt50q_lora_dev_v3/nrf52840 -d build-hardware-tests applications/6sens_rtos_sensor/tests/hardware-tests
+```
+
+The hardware tests require a connected battery and a quiet, powered analog
+input. They also include RTC/LoRa tests; run them deliberately on a test board.

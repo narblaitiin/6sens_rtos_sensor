@@ -2,6 +2,6 @@ tests:
   # flash-command: "west flash --runner jlink"
   sensor.core_logic:
     tags: sensor math
-    platform_allow: mdbt50q_lora_dev
+    platform_allow: mdbt50q_lora_dev_v3/nrf52840
     integration_platforms:
-      - mdbt50q_lora_dev
+      - mdbt50q_lora_dev_v3/nrf52840

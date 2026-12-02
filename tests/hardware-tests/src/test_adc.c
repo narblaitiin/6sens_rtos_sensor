@@ -1,13 +1,21 @@
 #include <zephyr/ztest.h>
+#include <zephyr/drivers/gpio.h>
+#include <errno.h>
 #include "app_adc.h"
 #include "app_sta_lta_tx.h"
 
 ZTEST(adc_test, test_battery)
 {   
+    zassert_ok(app_adc_init(), "ADC / EN_BAT initialization failed");
+    const struct gpio_dt_spec enable = GPIO_DT_SPEC_GET(DT_NODELABEL(vbatt), power_gpios);
     int16_t prev = app_adc_get_bat();
+    zassert_true(prev >= 0, "Battery read failed: %d", prev);
+    zassert_equal(gpio_pin_get_dt(&enable), 0, "EN_BAT left active after measurement");
     for (int i = 0; i < 10; i++)
     {
         int16_t volt = app_adc_get_bat();
+        zassert_equal(gpio_pin_get_dt(&enable), 0, "EN_BAT left active after measurement");
+        zassert_true(volt >= 0, "Battery read failed: %d", volt);
         zassert_not_equal(volt, 0, "Battery voltage is zero ! Is the battery connected ?");
         zassert_within(volt, 4000, 1000, "Battery voltage is not within the 3000-5000mV range !");
         zassert_within(volt, prev, 50, "Battery voltage fluctuates more than 50mV");
@@ -80,3 +88,35 @@ ZTEST(adc_test, test_samples)
 
 // Setup the test suite
 ZTEST_SUITE(adc_test, NULL, NULL, NULL, NULL, NULL);
+ZTEST(adc_test, test_invalid_adc_request)
+{
+    int16_t sample;
+    zassert_equal(app_adc_read_ch(2, &sample), -EINVAL);
+    zassert_equal(app_adc_read_ch(0, NULL), -EINVAL);
+}
+
+/* Bench regression: battery conversions must not replace geophone samples.
+ * Run with a quiet geophone input centered at VANA/2.
+ */
+ZTEST(adc_test, test_battery_during_acquisition)
+{
+    const struct gpio_dt_spec enable = GPIO_DT_SPEC_GET(DT_NODELABEL(vbatt), power_gpios);
+    int failure = 0;
+    app_adc_sampling_start();
+    for (int i = 0; i < 10; ++i) {
+        int16_t mv = app_adc_get_bat();
+        if (mv < 3000 || mv > 4500 || gpio_pin_get_dt(&enable) != 0 ||
+            k_sem_take(&data_ready_sem, K_SECONDS(1)) != 0) {
+            failure = 1;
+            break;
+        }
+        uint16_t sample;
+        app_adc_get_buffer(&sample, 1, -1);
+        if (sample < 1150 || sample > 1950) {
+            failure = 2;
+            break;
+        }
+    }
+    app_adc_sampling_stop();
+    zassert_equal(failure, 0, "Concurrent battery/geophone check failed: %d", failure);
+}

@@ -14,7 +14,7 @@
 //  ========== defines =====================================================================
 #define FILE_PREFIX             "/lfs/geophone"
 #define FILE_EXT                ".dat"
-#define MAX_FILE_SIZE           (64 * 1024)   // 512 KB per file (adjustable)
+#define MAX_FILE_SIZE           (64 * 1024)   // 64 KiB per file (adjustable)
 #define STORAGE_BUFFER_SIZE     64
 
 // Buttons for dumping 
@@ -27,7 +27,7 @@
  * @retval 0 on success
  * @retval <0 a negative error code on error, see <zephyr/fs/fs.h> for more info
  */
-int mount_lfs();
+int mount_lfs(void);
 
 /**
  * @brief check if a storage is mounted at /<mnt_name>
@@ -37,7 +37,7 @@ int mount_lfs();
  * @retval true if a storage is mounted at /<mnt_name>
  * @retval false else
  */
-bool is_lfs_mounted();
+bool is_lfs_mounted(const char *mnt_name);
 
 /**
  * @brief Dump the content of the filesystem `lfs` to the console

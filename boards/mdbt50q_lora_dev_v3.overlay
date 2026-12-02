@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * 6sens V3 application: direct boot, firmware internal, files on QSPI.
+ * GPIO mapping and ADC channels are inherited from the V3 board.
+ */
+
+/ {
+    chosen {
+        zephyr,code-partition = &app_partition;
+    };
+};
+
+/* Replace the board's generic bootloader layout for this direct-boot app. */
+&flash0 {
+    /delete-node/ partitions;
+    partitions {
+        compatible 		= "fixed-partitions";
+        #address-cells 	= <1>;
+        #size-cells 	= <1>;
+        app_partition: partition@0 {
+            label 	= "application";
+            reg 	= <0x00000000 0x00100000>;
+            read-only;
+        };
+    };
+};
+
+/* Battery divider settling time; verify on the assembled board. */
+&vbatt {
+    power-on-sample-delay-us = <5000>;
+};
+
+/* Do not override the board ADC acquisition times: 10 us and 40 us. */
+&qspi {
+    status = "okay";
+};
+
+&mx25r64 {
+    status = "okay";
+    partitions {
+        compatible 		= "fixed-partitions";
+        #address-cells	= <1>;
+        #size-cells 	= <1>;
+        /* 7.75 MiB for geophone records. */
+        data_storage: partition@0 {
+            label	= "data_storage";
+            reg 	= <0x00000000 0x007c0000>;
+        };
+        /* 256 KiB for logs, keeping the previous log capacity. */
+        log_storage: partition@7c0000 {
+            label	= "log_storage";
+            reg		= <0x007c0000 0x00040000>;
+        };
+    };
+};

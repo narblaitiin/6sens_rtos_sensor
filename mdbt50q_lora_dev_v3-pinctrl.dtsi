@@ -1,25 +1,25 @@
 /*
- * Copyright (c) 2024 Regis Rousseau
+ * Copyright (c) 2026 Regis Rousseau
  * SPDX-License-Identifier: Apache-2.0
  */
 
 &pinctrl {
-	/* USB to UART Converter */
+	/* J402 UART header (no on-board USB-to-UART converter). */
 	uart0_default: uart0_default {
 		group1 {
-			psels = <NRF_PSEL(UART_TX, 0, 8)>,
-				    <NRF_PSEL(UART_RX, 0, 9)>,
-				    <NRF_PSEL(UART_RTS, 0, 7)>,
-				    <NRF_PSEL(UART_CTS, 0, 6)>;
+			psels = <NRF_PSEL(UART_TX, 1, 12)>,
+				     <NRF_PSEL(UART_RX, 1, 13)>,
+				     <NRF_PSEL(UART_RTS, 1, 11)>,
+				     <NRF_PSEL(UART_CTS, 1, 10)>;
 		};
 	};
 
 	uart0_sleep: uart0_sleep {
 		group1 {
-			psels = <NRF_PSEL(UART_TX, 0, 8)>,
-				    <NRF_PSEL(UART_RX, 0, 9)>,
-				    <NRF_PSEL(UART_RTS, 0, 7)>,
-				    <NRF_PSEL(UART_CTS, 0, 6)>;
+			psels = <NRF_PSEL(UART_TX, 1, 12)>,
+				    <NRF_PSEL(UART_RX, 1, 13)>,
+				    <NRF_PSEL(UART_RTS, 1, 11)>,
+				    <NRF_PSEL(UART_CTS, 1, 10)>;
 			low-power-enable;
 		};
 	};
@@ -29,8 +29,6 @@
 		group1 {
 			psels = <NRF_PSEL(TWIM_SDA, 0, 5)>,
 				    <NRF_PSEL(TWIM_SCL, 0, 4)>;
-				    //bias-disable;
-				    //bias-pull-up;
 		};
 	};
 
@@ -60,7 +58,7 @@
 		};
 	};
 	
-	/* QSPI : MX25R6435FM1 Flash Memory */
+	/* QSPI : MX25R6435F, 64 Mbit (8 MiB) NOR flash */
 	qspi_default: qspi_default {
 		group1 {
 			psels = <NRF_PSEL(QSPI_SCK, 1, 1)>,

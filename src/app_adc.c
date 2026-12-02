@@ -10,6 +10,8 @@
 #include "app_sta_lta_tx.h"
 
 #include <zephyr/kernel.h>
+#include <zephyr/drivers/gpio.h>
+#include <errno.h>
 
 #include "config.h" // for log level
 #include <zephyr/logging/log.h>
@@ -19,7 +21,12 @@ LOG_MODULE_REGISTER(adc);
 // ADC buffer to store raw ADC readings
 static uint16_t ring_buffer[ADC_BUFFER_SIZE];
 static uint32_t sampling_rate_ms = SAMPLING_RATE_MS;
-static uint16_t sample_buffer;
+/* Samples are local to each caller; setup/read are serialized on the SAADC. */
+K_MUTEX_DEFINE(adc_lock);
+K_MUTEX_DEFINE(battery_lock);
+static const struct gpio_dt_spec battery_enable =
+    GPIO_DT_SPEC_GET(DT_NODELABEL(vbatt), power_gpios);
+static bool battery_gpio_initialized;
 static bool stop_sampling = false;
 
 // ADC channel configuration obtained from the device tree
@@ -72,42 +79,60 @@ static const struct {
 };
 
 //  ========== app_adc_read_ch =============================================================
-int8_t app_adc_read_ch(size_t ch)
+int app_adc_read_ch(size_t ch, int16_t *sample)
 {
-    int err;
+    if (ch >= ARRAY_SIZE(adc_channels) || sample == NULL) {
+        return -EINVAL;
+    }
     const struct adc_dt_spec *spec = &adc_channels[ch];
-
-    if (!device_is_ready(spec->dev)) {
-        LOG_ERR("ADC device not ready");
+    if (!adc_is_ready_dt(spec)) {
         return -ENODEV;
     }
 
-    err = adc_channel_setup_dt(spec);
-    if (err < 0) {
-        LOG_ERR("channel setup failed. error: %d", err);
-        return err;
-    }
-
+    /* Hold the lock across both channel setup and conversion. */
+    k_mutex_lock(&adc_lock, K_FOREVER);
+    int err = adc_channel_setup_dt(spec);
     struct adc_sequence sequence = {
-        .buffer = &sample_buffer,
-        .buffer_size = sizeof(sample_buffer),
-        .resolution = 12,
+        .buffer = sample,
+        .buffer_size = sizeof(*sample),
     };
-
-    err = adc_sequence_init_dt(spec, &sequence);
-    if (err < 0) {
-        LOG_ERR("sequence init failed. error: %d", err);
-        return err;
+    if (err == 0) {
+        err = adc_sequence_init_dt(spec, &sequence);
     }
-
-    err = adc_read(spec->dev, &sequence);
-    if (err < 0) {
-        LOG_ERR("ADC read failed. error: %d", err);
-        return err;
+    if (err == 0) {
+        err = adc_read(spec->dev, &sequence);
     }
+    k_mutex_unlock(&adc_lock);
+    return err;
+}
 
-    //printk("channel[%d] raw value = %d\n", ch, sample_buffer);
-    return 0;
+/* Called with battery_lock held; configure EN_BAT low only once. */
+static int battery_gpio_init(void)
+{
+    if (battery_gpio_initialized) {
+        return 0;
+    }
+    if (!gpio_is_ready_dt(&battery_enable)) {
+        return -ENODEV;
+    }
+    int err = gpio_pin_configure_dt(&battery_enable, GPIO_OUTPUT_INACTIVE);
+    if (err == 0) {
+        battery_gpio_initialized = true;
+    }
+    return err;
+}
+
+int app_adc_init(void)
+{
+    k_mutex_lock(&battery_lock, K_FOREVER);
+    int err = battery_gpio_init();
+    k_mutex_unlock(&battery_lock);
+    for (size_t i = 0; err == 0 && i < ARRAY_SIZE(adc_channels); ++i) {
+        if (!adc_is_ready_dt(&adc_channels[i])) {
+            err = -ENODEV;
+        }
+    }
+    return err;
 }
 
 // Convert battery voltage in mV to battery level (0% to 100%) 
@@ -138,31 +163,65 @@ uint8_t mv_to_batlevel(int v_bat) {
 }
 
 //  ========== app_adc_get_bat =============================================================
-int16_t app_adc_get_bat()
+int16_t app_adc_get_bat(void)
 {
-    // read sample from the ADC
-    app_adc_read_ch(1);
+    int16_t raw;
+    int32_t millivolts = 0;
+    k_mutex_lock(&battery_lock, K_FOREVER);
+    int err = battery_gpio_init();
+    if (err != 0) {
+        k_mutex_unlock(&battery_lock);
+        return err;
+    }
 
-    // convert raw ADC reading to voltage
-    int32_t v_adc = (sample_buffer * ADC_FULL_SCALE_MV) / ADC_RESOLUTION;
-    // LOG_INF("convert voltage AIN1: %d mV", v_adc);
+    err = gpio_pin_set_dt(&battery_enable, 1);
+    if (err == 0) {
+        /* Do not hold adc_lock while the divider settles: acquisition of
+         * the geophone can continue during this delay.
+         */
+        k_usleep(DT_PROP(DT_NODELABEL(vbatt), power_on_sample_delay_us));
+        /* Discard the first conversion after enabling the divider. */
+        err = app_adc_read_ch(1, &raw);
+        if (err == 0) {
+            err = app_adc_read_ch(1, &raw);
+        }
+        if (err == 0) {
+            millivolts = MAX(raw, 0);
+            err = adc_raw_to_millivolts_dt(&adc_channels[1], &millivolts);
+        }
+    }
 
-    // scale back to actual battery voltage using voltage divider
-    int32_t v_bat = (v_adc * DIVIDER_RATIO_NUM) / DIVIDER_RATIO_DEN;
-    // LOG_INF("convert voltage BATT: %d mv", v_bat);
+    /* Always switch the divider off, including on an ADC failure. */
+    int off_err = gpio_pin_set_dt(&battery_enable, 0);
+    k_mutex_unlock(&battery_lock);
+    if (off_err != 0) {
+        LOG_ERR("Could not disable EN_BAT: %d", off_err);
+    }
+    if (err != 0 || off_err != 0) {
+        return err != 0 ? err : off_err;
+    }
 
-    return v_bat;
+    /* R204 = R205 = 1 Mohm: measured voltage is VBAT / 2. */
+    return (int16_t)((int64_t)millivolts * DIVIDER_RATIO_NUM / DIVIDER_RATIO_DEN);
 }
 
 // //  ========== adc_thread ===============================================================
 void app_adc_thread(void *arg1, void *arg2, void *arg3)
 {
     while (!stop_sampling) {
-         if (app_adc_read_ch(0) == 0) {
+        int16_t sample;
+        if (app_adc_read_ch(0, &sample) == 0) {
             
             k_mutex_lock(&buffer_lock, K_FOREVER);
 
-            int32_t v_adc = (sample_buffer * ADC_FULL_SCALE_MV) / ADC_RESOLUTION;
+            int32_t v_adc = MAX(sample, 0);
+            int err = adc_raw_to_millivolts_dt(&adc_channels[0], &v_adc);
+            if (err != 0) {
+                k_mutex_unlock(&buffer_lock);
+                LOG_ERR("ADC conversion to millivolts failed: %d", err);
+                k_sleep(K_MSEC(sampling_rate_ms));
+                continue;
+            }
             //printk("convert voltage AIN0: %d mV\n", v_adc);
             
             ring_buffer[ring_head] = v_adc;

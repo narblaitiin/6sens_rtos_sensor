@@ -122,9 +122,14 @@ int main(void)
 	int8_t ret;
 
     setup_leds();
+    ret = app_adc_init();
+    if (ret != 0) {
+        LOG_ERR("Could not initialize ADC/battery enable: %d", ret);
+        restart_sensor();
+    }
 
 	LOG_INF("initializing RTC Devices");
-	// initialize DS3231 RTC device via I2C (Pins: SDA -> P0.09, SCL -> P0.0)
+	// initialize DS3231 RTC device via I2C (Pins: SDA -> P0.05, SCL -> P0.04)
 	const struct device *ds3231_dev = app_ds3231_init();
     if (!ds3231_dev) {
         LOG_ERR("failed to initialize DS3231");

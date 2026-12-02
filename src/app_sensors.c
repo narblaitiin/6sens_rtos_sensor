@@ -27,7 +27,12 @@ int8_t app_sensors_handler()
 
     // collect sensor data and add to byte payloa
     struct bth_payload_t payload;
-    payload.battery = app_adc_get_bat();
+    int16_t battery_mv = app_adc_get_bat();
+    if (battery_mv < 0) {
+        LOG_ERR("Battery measurement failed: %d", battery_mv);
+        return battery_mv;
+    }
+    payload.battery = battery_mv;
     payload.temperature = app_sht_get_temp(dev);
     k_sleep(K_SECONDS(5));		// small delay between reading the temperature and humidity values
     payload.humidity = app_sht_get_hum(dev);

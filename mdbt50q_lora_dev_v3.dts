@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2025 Regis Rousseau
+ * Copyright (c) 2026 Regis Rousseau
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /dts-v1/;
 #include <nordic/nrf52840_qiaa.dtsi>
-#include "mdbt50q_lora_dev-pinctrl.dtsi"
+#include "mdbt50q_lora_dev_v3-pinctrl.dtsi"
 #include <zephyr/dt-bindings/input/input-event-codes.h>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
 
 / {
-	model		= "mdbt50q_lora_dev";
-	compatible	= "raytac,raytac-mdbt50q-db-40-nrf52840";
+	model		= "mdbt50q_lora_dev_v3";
+	compatible	= "raytac,mdbt50q-lora-dev-v3";
 
 	chosen {
 		zephyr,console		= &uart0;
@@ -19,9 +21,27 @@
 		zephyr,uart-mcumgr	= &uart0;
 		zephyr,bt-mon-uart		= &uart0;
 		zephyr,bt-c2h-uart		= &uart0;
+		zephyr,ieee802154		= &ieee802154;
 		zephyr,sram			= &sram0;
 		zephyr,flash			= &flash0;
 		zephyr,code-partition	= &slot0_partition;
+	};
+
+	/* ADC channel order used by the sensor application: geophone, battery. */
+	zephyr,user {
+		io-channels = <&adc 0>, <&adc 1>;
+	};
+
+	/* Q201/Q202 enable the R204/R205 divider when EN_BAT is high.
+	 * Declaring this node does not toggle EN_BAT: the application must
+	 * control power-gpios and allow the input to settle before sampling.
+	 */
+	vbatt: battery-voltage {
+		compatible	= "voltage-divider";
+		io-channels 	= <&adc 1>;
+		output-ohms 	= <1000000>;
+		full-ohms 		= <2000000>;
+		power-gpios 	= <&gpio0 31 GPIO_ACTIVE_HIGH>;
 	};
 
 	leds {
@@ -30,15 +50,15 @@
 			gpios	= <&gpio0 27 GPIO_ACTIVE_HIGH>;
 			label 	= "Green LED 0";
 		};
+		led1: led_1 {
+			gpios	= <&gpio0 30 GPIO_ACTIVE_HIGH>;
+			label 	= "Green LED 1";
+		};
 	};
 
 	buttons {
 		compatible = "gpio-keys";
-		button0: button_0 {
-			gpios		= <&gpio0 18 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
-			label			= "Reset Button";
-			zephyr,code	= <INPUT_KEY_0>;
-		};
+		/* SW401/P0.18 is hardware nRESET, not a software button. */
 		button1: button_1{
 			gpios		= <&gpio0 28 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
 			label			= "User Button 1";
@@ -53,18 +73,20 @@
 
 	aliases {
 		led0				= &led0;
-		sw0				= &button0;
+		led1				= &led1;
+		/* sw0 is the first user button; retain sw1/sw2 for existing apps. */
+		sw0				= &button1;
 		sw1				= &button1;
 		sw2				= &button2;
 		lora0			= &lora;
-		mcuboot-button0 	= &button0;
-		mcuboot-led0		=&led0;
+		mcuboot-button0 	= &button1;
 		watchdog0		= &wdt0;
 	};
 };
 
+/* VDD and VDDH are tied to 3.3 V; the high-voltage stage is unused. */
 &reg0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &reg1 {
@@ -72,10 +94,37 @@
 };
 
 &adc {
-	status = "okay";
+	status 		= "okay";
+	#address-cells = <1>;
+	#size-cells 	= <0>;
+
+	/* ADC_SENS: U401 pin 11, P0.02/AIN0. */
+	channel@0 {
+		reg = <0>;
+		zephyr,gain 			= "ADC_GAIN_1_6";
+		zephyr,reference 		= "ADC_REF_INTERNAL";
+		zephyr,acquisition-time	= <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 10)>;
+		zephyr,input-positive	= <NRF_SAADC_AIN0>;
+		zephyr,resolution		= <12>;
+	};
+
+	/* ADC_BAT: U401 pin 9, P0.03/AIN1, 1:2 divider.
+	 * Use the longest acquisition time for this high-impedance source;
+	 * absolute accuracy still requires validation on the actual board.
+	 */
+	channel@1 {
+		reg = <1>;
+		zephyr,gain 			= "ADC_GAIN_1_6";
+		zephyr,reference		= "ADC_REF_INTERNAL";
+		zephyr,acquisition-time	= <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)>;
+		zephyr,input-positive	= <NRF_SAADC_AIN1>;
+		zephyr,resolution		= <12>;
+	};
 };
 
 &uicr {
+	/* RTC_INT uses P0.10/NFC2. */
+	nfct-pins-as-gpios;
 	gpio-as-nreset;
 };
 
@@ -114,7 +163,7 @@ zephyr_udc0: &usbd {
 
 /* TPH sensor: SHT31 (0x44) & RTC: DS3231 (0x68) */
 &i2c0 {
-	compatible		= "nordic,nrf-twim";		// twim uses DMA
+	compatible		= "nordic,nrf-twim";
 	status			= "okay";
 	pinctrl-0			= <&i2c0_default>;
 	pinctrl-1			= <&i2c0_sleep>;
@@ -142,7 +191,7 @@ zephyr_udc0: &usbd {
 	pinctrl-1		= <&spi1_sleep>;
 	pinctrl-names	= "default", "sleep";
 	cs-gpios	= <&gpio0 11 GPIO_ACTIVE_LOW>;
-    
+
     	lora: sx1276@0 {
         	compatible	= "semtech,sx1276";
         	reg			= <0>;
@@ -156,13 +205,13 @@ zephyr_udc0: &usbd {
     	};
 };
 
-/* EEPROM Serial Flash Memory: MX25R6435 */
+/* U402: MX25R6435F, 64 Mbit (8 MiB) QSPI NOR flash. */
 &qspi {
 	status		= "okay";
 	pinctrl-0 		= <&qspi_default>;
 	pinctrl-1		= <&qspi_sleep>;
 	pinctrl-names	= "default", "sleep";
-	
+
 	mx25r64: mx25r6435f@0 {
 		compatible	= "nordic,qspi-nor";
 		reg			= <0>;
@@ -198,14 +247,14 @@ zephyr_udc0: &usbd {
 			label 	= "image-0";
 			reg 		= <0x0000C000 0x00077000>;
 		};
-		slot1_partition: partition@83000 {
+		/* slot1_partition: partition@83000 {
 			label 	= "image-1";
 			reg 		= <0x00083000 0x00075000>;
-		};
-		/* 32KB (8x4kB pages) of storage at the end of the 1MB flash */
-		log_storage: partition@f8000 {
-			label		= "log_storage";																																																																				
-			reg 		= <0x000f8000 0x00008000>;
+		}; */
+		/* Preserve the existing 32 KiB storage region at 0x83000. */
+		storage_partition: partition@83000 {
+			label		= "storage";
+			reg 		= <0x00083000 0x00008000>;
 		};
 	};
 };
